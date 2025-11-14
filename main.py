@@ -1,6 +1,6 @@
 import os
-import time
-import requests
+import asyncio
+import httpx
 import pandas as pd
 from semantic_version import Version
 from dotenv import load_dotenv
@@ -14,14 +14,15 @@ HEADERS = {
 }
 
 TOP_REPOS = 100          # configurable
-API_DELAY = 0.25         # to avoid rate limits
+API_DELAY = 0.25         # delay between requests (can be lower with async)
 OUTPUT_FILE = "repo_versions.csv"
+MAX_CONCURRENT = 10      # max concurrent repo processing
 
 
 # -----------------------------
 # Fetch top repos by star count
 # -----------------------------
-def get_top_repositories(limit=TOP_REPOS):
+async def get_top_repositories(client: httpx.AsyncClient, limit=TOP_REPOS):
     print(f"Fetching top {limit} repositories...")
 
     url = "https://api.github.com/search/repositories"
@@ -32,9 +33,9 @@ def get_top_repositories(limit=TOP_REPOS):
         "per_page": limit
     }
 
-    r = requests.get(url, headers=HEADERS, params=params)
-    r.raise_for_status()
-    items = r.json()["items"]
+    response = await client.get(url, headers=HEADERS, params=params)
+    response.raise_for_status()
+    items = response.json()["items"]
 
     repos = []
     for item in items:
@@ -51,7 +52,7 @@ def get_top_repositories(limit=TOP_REPOS):
 # -----------------------------
 # Fetch ALL tags for a repo
 # -----------------------------
-def fetch_all_tags(owner, repo):
+async def fetch_all_tags(client: httpx.AsyncClient, owner, repo):
     tags = []
     page = 1
 
@@ -59,26 +60,32 @@ def fetch_all_tags(owner, repo):
         url = f"https://api.github.com/repos/{owner}/{repo}/tags"
         params = {"per_page": 100, "page": page}
 
-        resp = requests.get(url, headers=HEADERS, params=params)
-        if resp.status_code == 403:
-            print("Rate limit hit, sleeping 60s...")
-            time.sleep(60)
-            continue
+        try:
+            response = await client.get(url, headers=HEADERS, params=params)
 
-        resp.raise_for_status()
-        data = resp.json()
+            if response.status_code == 403:
+                print(f"  ⚠️  Rate limit hit for {owner}/{repo}, sleeping 60s...")
+                await asyncio.sleep(60)
+                continue
 
-        if not data:
+            response.raise_for_status()
+            data = response.json()
+
+            if not data:
+                break
+
+            for t in data:
+                tags.append({
+                    "raw": t["name"],
+                    "commit_sha": t["commit"]["sha"]
+                })
+
+            page += 1
+            await asyncio.sleep(API_DELAY)
+
+        except Exception as e:
+            print(f"  ❌ Error fetching tags for {owner}/{repo}: {e}")
             break
-
-        for t in data:
-            tags.append({
-                "raw": t["name"],
-                "commit_sha": t["commit"]["sha"]
-            })
-
-        page += 1
-        time.sleep(API_DELAY)
 
     return tags
 
@@ -87,6 +94,7 @@ def fetch_all_tags(owner, repo):
 # Parse semver tags
 # -----------------------------
 def parse_semver(repo_full_name, tags):
+    """Synchronous - no I/O needed"""
     versions = []
 
     for t in tags:
@@ -110,30 +118,75 @@ def parse_semver(repo_full_name, tags):
 
 
 # -----------------------------
+# Process a single repository
+# -----------------------------
+async def process_repository(client: httpx.AsyncClient, repo):
+    """Process one repo: fetch tags and parse versions"""
+    full = repo["full_name"]
+    print(f"\n📦 Processing {full} ({repo['stars']}⭐)")
+
+    tags = await fetch_all_tags(client, repo["owner"], repo["name"])
+    print(f"  → Found {len(tags)} tags")
+
+    parsed = parse_semver(full, tags)
+    print(f"  → Valid SemVer: {len(parsed)}")
+
+    return parsed
+
+
+# -----------------------------
+# Process repos with concurrency control
+# -----------------------------
+async def process_repos_parallel(client: httpx.AsyncClient, repos):
+    """
+    Process repos in parallel with concurrency limit.
+    Like: Promise.all() but with a concurrency limit
+    """
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT)
+
+    async def process_with_semaphore(repo):
+        async with semaphore:
+            return await process_repository(client, repo)
+
+    # Run all repos concurrently (with limit)
+    # This is like: await Promise.all(repos.map(repo => processRepo(repo)))
+    results = await asyncio.gather(
+        *[process_with_semaphore(repo) for repo in repos],
+        return_exceptions=True
+    )
+
+    # Flatten results and filter out errors
+    all_entries = []
+    for result in results:
+        if isinstance(result, list):
+            all_entries.extend(result)
+        elif isinstance(result, Exception):
+            print(f"  ⚠️  Error: {result}")
+
+    return all_entries
+
+
+# -----------------------------
 # Main workflow
 # -----------------------------
-def main():
-    repos = get_top_repositories(TOP_REPOS)
-    all_entries = []
+async def main():
+    # Create a single HTTP client for all requests (connection pooling)
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        # Fetch top repos
+        repos = await get_top_repositories(client, TOP_REPOS)
 
-    for repo in repos:
-        full = repo["full_name"]
-        print(f"\n📦 Processing {full} ({repo['stars']}⭐)")
+        print(f"\n🚀 Processing {len(repos)} repositories in parallel (max {MAX_CONCURRENT} concurrent)...")
 
-        tags = fetch_all_tags(repo["owner"], repo["name"])
-        print(f"  → Found {len(tags)} tags")
+        # Process all repos in parallel
+        all_entries = await process_repos_parallel(client, repos)
 
-        parsed = parse_semver(full, tags)
-        print(f"  → Valid SemVer: {len(parsed)}")
+        # Save to CSV
+        df = pd.DataFrame(all_entries)
+        df.to_csv(OUTPUT_FILE, index=False)
 
-        all_entries.extend(parsed)
-
-    # Save to CSV
-    df = pd.DataFrame(all_entries)
-    df.to_csv(OUTPUT_FILE, index=False)
-
-    print(f"\n🎉 Done! Saved {len(df)} rows to {OUTPUT_FILE}")
+        print(f"\n🎉 Done! Saved {len(df)} rows to {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
-    main()
+    # Entry point - like calling an async function in TypeScript
+    asyncio.run(main())
