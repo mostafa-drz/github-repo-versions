@@ -4,10 +4,12 @@ A Python script that fetches the top GitHub repositories by star count and analy
 
 ## Features
 
-- Fetches top N repositories from GitHub (default: 100)
+- **Async/parallel processing** for fast data collection
+- **Language filtering** to target specific package managers (npm, PyPI, crates.io, etc.)
+- Fetches top N repositories by star count (configurable)
 - Retrieves all tags for each repository
 - Parses and validates semantic versioning tags
-- Exports results to CSV format with version components (major, minor, patch)
+- Exports to CSV with version components (major, minor, patch) and language
 
 ## Prerequisites
 
@@ -74,17 +76,39 @@ python main.py
 
 ## Configuration
 
-You can modify these constants in `main.py`:
+Edit these settings at the top of `main.py`:
 
+### Basic Settings
 - `TOP_REPOS`: Number of repositories to fetch (default: 100)
-- `API_DELAY`: Delay between API calls in seconds (default: 0.25)
+- `MIN_STARS`: Minimum stars filter (default: 1000)
+- `API_DELAY`: Delay between tag page requests (default: 0.25 seconds)
 - `OUTPUT_FILE`: Output CSV filename (default: "repo_versions.csv")
+- `MAX_CONCURRENT`: Max concurrent repos to process (default: 10)
+
+### Package Manager Filters
+The `LANGUAGES` list filters repositories by programming language/package manager:
+
+```python
+LANGUAGES = [
+    "javascript",   # npm
+    "typescript",   # npm
+    "python",       # PyPI
+    "rust",         # crates.io
+    "go",           # Go modules
+    "java",         # Maven/Gradle
+    "csharp",       # NuGet
+    "ruby",         # RubyGems
+]
+```
+
+**To customize:** Comment out languages you don't want, or add others like `php`, `swift`, `kotlin`, etc.
 
 ## Output
 
 The script generates `repo_versions.csv` with the following columns:
 
 - `repo`: Repository full name (owner/name)
+- `language`: Programming language
 - `raw`: Raw tag name
 - `major`: Major version number
 - `minor`: Minor version number
@@ -93,7 +117,7 @@ The script generates `repo_versions.csv` with the following columns:
 
 ## Dependencies
 
-- `requests`: HTTP library for API calls
+- `httpx`: Async HTTP client for API calls
 - `pandas`: Data manipulation and CSV export
 - `semantic-version`: SemVer parsing and validation
 - `python-dotenv`: Environment variable management

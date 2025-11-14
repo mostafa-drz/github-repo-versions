@@ -13,21 +13,43 @@ HEADERS = {
     "Accept": "application/vnd.github+json"
 }
 
-TOP_REPOS = 100          # configurable
-API_DELAY = 0.25         # delay between requests (can be lower with async)
-OUTPUT_FILE = "repo_versions.csv"
-MAX_CONCURRENT = 10      # max concurrent repo processing
+# Configuration
+TOP_REPOS = 100                      # number of top repositories to fetch
+MIN_STARS = 1000                     # minimum stars filter
+API_DELAY = 0.25                     # delay between tag page requests
+OUTPUT_FILE = "repo_versions.csv"    # output CSV file
+MAX_CONCURRENT = 10                  # max concurrent repo processing
+
+# Package manager ecosystems (comment out languages you don't want)
+LANGUAGES = [
+    "javascript",   # npm
+    "typescript",   # npm
+    "python",       # PyPI
+    "rust",         # crates.io
+    "go",           # Go modules
+    "java",         # Maven/Gradle
+    "csharp",       # NuGet
+    "ruby",         # RubyGems
+    # "php",        # Composer
+    # "swift",      # Swift Package Manager
+    # "kotlin",     # Maven/Gradle
+]
 
 
 # -----------------------------
 # Fetch top repos by star count
 # -----------------------------
 async def get_top_repositories(client: httpx.AsyncClient, limit=TOP_REPOS):
+    # Build query with language filters
+    language_query = " ".join([f"language:{lang}" for lang in LANGUAGES])
+    query = f"stars:>{MIN_STARS} ({language_query})"
+
     print(f"Fetching top {limit} repositories...")
+    print(f"Query: {query}")
 
     url = "https://api.github.com/search/repositories"
     params = {
-        "q": "stars:>1",
+        "q": query,
         "sort": "stars",
         "order": "desc",
         "per_page": limit
@@ -43,7 +65,8 @@ async def get_top_repositories(client: httpx.AsyncClient, limit=TOP_REPOS):
             "full_name": item["full_name"],
             "owner": item["owner"]["login"],
             "name": item["name"],
-            "stars": item["stargazers_count"]
+            "stars": item["stargazers_count"],
+            "language": item.get("language", "Unknown")
         })
 
     return repos
@@ -93,7 +116,7 @@ async def fetch_all_tags(client: httpx.AsyncClient, owner, repo):
 # -----------------------------
 # Parse semver tags
 # -----------------------------
-def parse_semver(repo_full_name, tags):
+def parse_semver(repo_full_name, tags, language):
     """Synchronous - no I/O needed"""
     versions = []
 
@@ -105,6 +128,7 @@ def parse_semver(repo_full_name, tags):
             v = Version(cleaned)
             versions.append({
                 "repo": repo_full_name,
+                "language": language,
                 "raw": raw,
                 "major": v.major,
                 "minor": v.minor,
@@ -123,12 +147,13 @@ def parse_semver(repo_full_name, tags):
 async def process_repository(client: httpx.AsyncClient, repo):
     """Process one repo: fetch tags and parse versions"""
     full = repo["full_name"]
-    print(f"\n📦 Processing {full} ({repo['stars']}⭐)")
+    language = repo.get("language", "Unknown")
+    print(f"\n📦 Processing {full} ({repo['stars']}⭐) [{language}]")
 
     tags = await fetch_all_tags(client, repo["owner"], repo["name"])
     print(f"  → Found {len(tags)} tags")
 
-    parsed = parse_semver(full, tags)
+    parsed = parse_semver(full, tags, language)
     print(f"  → Valid SemVer: {len(parsed)}")
 
     return parsed
