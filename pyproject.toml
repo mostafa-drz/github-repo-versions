@@ -1,0 +1,11 @@
+[project]
+name = "github-repo-versions"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=2.3.3",
+    "python-dotenv>=1.2.1",
+    "requests>=2.32.5",
+    "semantic-version>=2.10.0",
+]
